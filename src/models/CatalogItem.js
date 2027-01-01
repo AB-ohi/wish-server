@@ -7,6 +7,7 @@ const catalogItemSchema = new mongoose.Schema(
     slug: { type: String, required: true, trim: true, lowercase: true, maxlength: 150 },
     description: { type: String, required: true, trim: true, maxlength: 240 },
     imageUrl: { type: String, required: true, trim: true, maxlength: 1200 },
+    imagePublicId: { type: String, trim: true, maxlength: 240 },
     active: { type: Boolean, default: true },
     details: { type: mongoose.Schema.Types.Mixed, required: true },
   },

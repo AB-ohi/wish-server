@@ -31,3 +31,15 @@ The API listens on `http://localhost:4000` by default. Keep `.env` private and n
 There is no public admin signup. Create the first admin with the CLI command above; the password is stored as a bcrypt hash. Login and public submissions have rate limits. Requests are validated on the server, and the estimated plan total is only a planning estimate, not a payment amount.
 
 The default rate limit store is in memory. For a multi-instance production deployment, configure a shared rate-limit store and set `TRUST_PROXY` to match the actual hosting proxy setup.
+
+## Cloudinary image uploads
+
+Set these server-only values in `.env` to enable CMS image uploads:
+
+```env
+CLOUDINARY_CLOUD_NAME=your_cloud_name
+CLOUDINARY_API_KEY=your_api_key
+CLOUDINARY_API_SECRET=your_api_secret
+```
+
+The API accepts a validated JPG, PNG or WebP image, signs the upload on the server, and stores it in the `wish/catalog` Cloudinary folder. The secret is never sent to the browser. Catalog records keep the Cloudinary secure URL and public ID.

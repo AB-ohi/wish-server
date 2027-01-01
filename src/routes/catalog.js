@@ -1,19 +1,18 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { createHash, randomUUID } from "node:crypto";
 import express, { Router } from "express";
 import mongoose from "mongoose";
 import { z } from "zod";
+import { env } from "../config/env.js";
 import { requireAdmin } from "../middleware/requireAdmin.js";
 import { CatalogItem } from "../models/CatalogItem.js";
 
 const router = Router();
-const uploadDirectory = fileURLToPath(new URL("../../uploads/", import.meta.url));
 const stringField = (maximum) => z.string().trim().min(1).max(maximum);
 const commonFields = {
   name: stringField(120),
   description: stringField(240),
-  imageUrl: stringField(1200),
+  imageUrl: z.string().trim().min(1).max(1200).refine((value) => value.startsWith("https://res.cloudinary.com/") || /^\/api\/admin\/catalog\/uploads\/[a-f0-9-]+\.(?:jpg|png|webp)$/i.test(value)),
+  imagePublicId: z.string().trim().min(1).max(240).optional(),
   active: z.boolean().default(true),
 };
 const venueDetails = z.object({
@@ -54,15 +53,62 @@ async function uniqueSlug(type, name, excludeId) {
   const base = slugify(name);
   let candidate = base;
   let suffix = 2;
-  while (await CatalogItem.exists({ type, slug: candidate, ...(excludeId ? { _id: { $ne: excludeId } } : {}) })) {
-    candidate = `${base}-${suffix++}`;
-  }
+  while (await CatalogItem.exists({ type, slug: candidate, ...(excludeId ? { _id: { $ne: excludeId } } : {}) })) candidate = `${base}-${suffix++}`;
   return candidate;
 }
 
 function serialize(item) {
   const value = item.toObject ? item.toObject() : item;
   return { ...value, _id: String(value._id) };
+}
+
+function cloudinaryReady() {
+  return Boolean(env.CLOUDINARY_CLOUD_NAME && env.CLOUDINARY_API_KEY && env.CLOUDINARY_API_SECRET);
+}
+
+function signCloudinaryParams(parameters) {
+  const value = Object.keys(parameters).sort().map((key) => `${key}=${parameters[key]}`).join("&");
+  return createHash("sha1").update(`${value}${env.CLOUDINARY_API_SECRET}`).digest("hex");
+}
+
+function cloudinaryEndpoint(action) {
+  return `https://api.cloudinary.com/v1_1/${encodeURIComponent(env.CLOUDINARY_CLOUD_NAME)}/image/${action}`;
+}
+
+async function uploadImageToCloudinary(bytes, contentType, extension) {
+  const parameters = {
+    asset_folder: "wish/catalog",
+    public_id: randomUUID(),
+    timestamp: Math.floor(Date.now() / 1000),
+  };
+  const form = new FormData();
+  form.set("file", new Blob([bytes], { type: contentType }), `catalog-image.${extension}`);
+  form.set("api_key", env.CLOUDINARY_API_KEY);
+  for (const [key, value] of Object.entries(parameters)) form.set(key, String(value));
+  form.set("signature", signCloudinaryParams(parameters));
+
+  const upstream = await fetch(cloudinaryEndpoint("upload"), { method: "POST", body: form });
+  const data = await upstream.json().catch(() => ({}));
+  if (!upstream.ok || !data.secure_url || !data.public_id) {
+    throw new Error("Cloudinary could not store this image. Check the server Cloudinary settings and try again.");
+  }
+  return { imageUrl: data.secure_url, imagePublicId: data.public_id };
+}
+
+async function destroyCloudinaryImage(publicId) {
+  if (!publicId) return;
+  const parameters = { public_id: publicId, timestamp: Math.floor(Date.now() / 1000) };
+  const form = new URLSearchParams({
+    api_key: env.CLOUDINARY_API_KEY,
+    ...Object.fromEntries(Object.entries(parameters).map(([key, value]) => [key, String(value)])),
+    signature: signCloudinaryParams(parameters),
+  });
+  const upstream = await fetch(cloudinaryEndpoint("destroy"), {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: form,
+  });
+  if (!upstream.ok) throw new Error("Cloudinary image cleanup failed.");
 }
 
 function hasValidImageSignature(type, bytes) {
@@ -80,11 +126,16 @@ router.post("/upload", express.raw({ type: ["image/jpeg", "image/png", "image/we
   if (!Buffer.isBuffer(bytes) || !bytes.length || !hasValidImageSignature(contentType, bytes)) {
     return response.status(400).json({ error: { code: "INVALID_IMAGE", message: "Upload a valid JPG, PNG or WebP image." } });
   }
+  if (!cloudinaryReady()) {
+    return response.status(503).json({ error: { code: "CLOUDINARY_NOT_CONFIGURED", message: "Add the Cloudinary credentials to the Wish API environment before uploading images." } });
+  }
   const extension = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" }[contentType];
-  const filename = `${randomUUID()}.${extension}`;
-  await mkdir(uploadDirectory, { recursive: true });
-  await writeFile(new URL(filename, `file://${uploadDirectory.replaceAll("\\", "/")}/`), bytes, { flag: "wx" });
-  return response.status(201).json({ imageUrl: `/uploads/${filename}` });
+  try {
+    const image = await uploadImageToCloudinary(bytes, contentType, extension);
+    return response.status(201).json(image);
+  } catch {
+    return response.status(502).json({ error: { code: "CLOUDINARY_UPLOAD_FAILED", message: "Cloudinary could not store this image. Check the server settings and try again." } });
+  }
 });
 
 router.get("/", async (request, response) => {
@@ -114,16 +165,24 @@ router.patch("/:id", async (request, response) => {
 
   const parsed = itemSchema.safeParse({ ...item.toObject(), ...request.body });
   if (!parsed.success) return response.status(400).json({ error: { code: "INVALID_CATALOG_ITEM", message: "Complete the required fields for this catalog item." } });
+  const previousImagePublicId = item.imagePublicId;
   const slug = await uniqueSlug(parsed.data.type, parsed.data.name, item._id);
   Object.assign(item, parsed.data, { slug });
   await item.save();
+  if (previousImagePublicId && previousImagePublicId !== parsed.data.imagePublicId) {
+    void destroyCloudinaryImage(previousImagePublicId).catch((error) => console.error("Cloudinary image cleanup failed", error?.name ?? "Error"));
+  }
   return response.json({ item: serialize(item) });
 });
 
 router.delete("/:id", async (request, response) => {
   if (!mongoose.isValidObjectId(request.params.id)) return response.status(404).json({ error: { code: "CATALOG_ITEM_NOT_FOUND", message: "Catalog item not found." } });
-  const item = await CatalogItem.findByIdAndDelete(request.params.id);
+  const item = await CatalogItem.findById(request.params.id);
   if (!item) return response.status(404).json({ error: { code: "CATALOG_ITEM_NOT_FOUND", message: "Catalog item not found." } });
+  await item.deleteOne();
+  if (item.imagePublicId) {
+    void destroyCloudinaryImage(item.imagePublicId).catch((error) => console.error("Cloudinary image cleanup failed", error?.name ?? "Error"));
+  }
   return response.json({ ok: true });
 });
 

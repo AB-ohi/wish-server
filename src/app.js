@@ -6,8 +6,11 @@ import { fileURLToPath } from "node:url";
 import { allowedOrigins, trustProxy } from "./config/env.js";
 import authRoutes from "./routes/auth.js";
 import planRequestRoutes from "./routes/planRequests.js";
+import customerAccountRoutes from "./routes/customerAccounts.js";
 import adminUserRoutes from "./routes/adminUsers.js";
+import adminCustomerRoutes from "./routes/adminCustomers.js";
 import catalogRoutes from "./routes/catalog.js";
+import publicCatalogRoutes from "./routes/publicCatalog.js";
 
 export function createApp() {
   const app = express();
@@ -36,8 +39,11 @@ export function createApp() {
   });
   app.use("/api/auth", authRoutes);
   app.use("/api/admin/users", adminUserRoutes);
+  app.use("/api/admin/customers", adminCustomerRoutes);
   app.use("/api/admin/catalog", catalogRoutes);
+  app.use("/api/catalog", publicCatalogRoutes);
   app.use("/api/plan-requests", planRequestRoutes);
+  app.use("/api/customer-accounts", customerAccountRoutes);
 
   app.use((_request, response) => {
     response.status(404).json({ error: { code: "NOT_FOUND", message: "The requested API route was not found." } });

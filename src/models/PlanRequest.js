@@ -12,11 +12,14 @@ const planItemSchema = new mongoose.Schema(
 
 const planRequestSchema = new mongoose.Schema(
   {
+    planToken: { type: String, required: true, unique: true, immutable: true, trim: true, uppercase: true, index: true },
     customer: {
       name: { type: String, required: true, trim: true, maxlength: 100 },
       phone: { type: String, required: true, trim: true, maxlength: 30 },
-      email: { type: String, trim: true, lowercase: true, maxlength: 254 },
+      email: { type: String, required: true, trim: true, lowercase: true, maxlength: 254 },
     },
+    accountId: { type: mongoose.Schema.Types.ObjectId, ref: "CustomerAccount", default: null },
+    eventLocation: { type: String, required: true, trim: true, maxlength: 120 },
     weddingDate: { type: String, required: true },
     guests: { type: Number, required: true, min: 1, max: 10000 },
     budget: { type: Number, required: true, min: 0, max: 1000000000 },

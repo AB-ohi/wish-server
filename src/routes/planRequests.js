@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { Router } from "express";
 import mongoose from "mongoose";
 import { z } from "zod";
@@ -29,8 +30,9 @@ const submitSchema = z.object({
   customer: z.object({
     name: z.string().trim().min(2).max(100),
     phone: z.string().trim().regex(/^[+0-9 ()-]{7,30}$/, "Enter a valid phone number."),
-    email: z.union([z.email().max(254), z.literal("")]).optional().transform((value) => value || undefined),
+    email: z.email().max(254).transform((value) => value.trim().toLowerCase()),
   }),
+  eventLocation: z.string().trim().min(2).max(120),
   weddingDate: z.iso.date().refine((value) => value >= todayInBusinessZone(), "Choose today or a future date."),
   guests: z.number().int().min(1).max(10000),
   budget: z.number().int().min(0).max(1000000000),
@@ -47,6 +49,10 @@ const statusSchema = z.object({
   status: z.enum(["new", "contacted", "quoted", "booked", "closed"]),
 });
 
+function makePlanToken() {
+  return `WISH-${randomBytes(8).toString("hex").toUpperCase()}`;
+}
+
 router.post("/", planRequestRateLimit, async (request, response) => {
   const parsed = submitSchema.safeParse(request.body);
   if (!parsed.success) {
@@ -60,16 +66,37 @@ router.post("/", planRequestRateLimit, async (request, response) => {
   }
 
   const estimatedTotal = parsed.data.items.reduce((sum, item) => sum + item.estimatedPrice, 0);
-  const saved = await PlanRequest.create({ ...parsed.data, estimatedTotal });
+  let saved;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      saved = await PlanRequest.create({ ...parsed.data, estimatedTotal, planToken: makePlanToken() });
+      break;
+    } catch (error) {
+      if (error?.code !== 11000 || attempt === 2) throw error;
+    }
+  }
 
   return response.status(201).json({
     request: {
       id: String(saved._id),
+      planToken: saved.planToken,
       status: saved.status,
       estimatedTotal: saved.estimatedTotal,
       createdAt: saved.createdAt,
     },
   });
+});
+
+router.get("/token/:token", async (request, response) => {
+  const planToken = String(request.params.token).trim().toUpperCase();
+  if (!/^WISH-[A-F0-9]{16}$/.test(planToken)) {
+    return response.status(404).json({ error: { code: "PLAN_NOT_FOUND", message: "No plan was found for that token." } });
+  }
+  const planRequest = await PlanRequest.findOne({ planToken }).select("planToken status eventLocation weddingDate guests budget items estimatedTotal createdAt updatedAt").lean();
+  if (!planRequest) {
+    return response.status(404).json({ error: { code: "PLAN_NOT_FOUND", message: "No plan was found for that token." } });
+  }
+  return response.json({ request: planRequest });
 });
 
 router.get("/", requireTeamUser, async (request, response) => {
@@ -78,7 +105,6 @@ router.get("/", requireTeamUser, async (request, response) => {
   if (statusValue && !allowedStatuses.includes(String(statusValue))) {
     return response.status(400).json({ error: { code: "INVALID_STATUS", message: "Unknown request status." } });
   }
-
   const limit = Math.min(Math.max(Number.parseInt(String(request.query.limit ?? "25"), 10) || 25, 1), 100);
   const page = Math.max(Number.parseInt(String(request.query.page ?? "1"), 10) || 1, 1);
   const filter = statusValue ? { status: String(statusValue) } : {};
@@ -86,7 +112,6 @@ router.get("/", requireTeamUser, async (request, response) => {
     PlanRequest.find(filter).sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
     PlanRequest.countDocuments(filter),
   ]);
-
   return response.json({ requests, page, limit, total, pages: Math.ceil(total / limit) });
 });
 
@@ -109,11 +134,7 @@ router.patch("/:id/status", requireTeamUser, async (request, response) => {
   if (!parsed.success) {
     return response.status(400).json({ error: { code: "INVALID_STATUS", message: "Choose a valid request status." } });
   }
-  const planRequest = await PlanRequest.findByIdAndUpdate(
-    request.params.id,
-    { status: parsed.data.status },
-    { new: true, runValidators: true },
-  ).lean();
+  const planRequest = await PlanRequest.findByIdAndUpdate(request.params.id, { status: parsed.data.status }, { new: true, runValidators: true }).lean();
   if (!planRequest) {
     return response.status(404).json({ error: { code: "REQUEST_NOT_FOUND", message: "Plan request not found." } });
   }
