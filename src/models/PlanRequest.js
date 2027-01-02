@@ -43,7 +43,7 @@ const planRequestSchema = new mongoose.Schema(
     items: { type: [planItemSchema], required: true, validate: (items) => items.length > 0 && items.length <= 100 },
     estimatedTotal: { type: Number, required: true, min: 0, max: 1000000000 },
     notes: { type: String, trim: true, maxlength: 2000, default: "" },
-    status: { type: String, enum: ["new", "contacted", "quoted", "start", "booked", "closed"], default: "new", index: true },
+    status: { type: String, enum: ["new", "contacted", "quoted", "start", "booked", "completed", "closed"], default: "new", index: true },
     progressUpdates: { type: [progressUpdateSchema], default: [] },
   },
   { timestamps: true },

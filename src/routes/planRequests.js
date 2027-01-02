@@ -48,7 +48,7 @@ const submitSchema = z.object({
 });
 
 const statusSchema = z.object({
-  status: z.enum(["new", "contacted", "quoted", "start", "booked", "closed"]),
+  status: z.enum(["new", "contacted", "quoted", "start", "booked", "completed", "closed"]),
 });
 const progressSchema = z.object({
   itemId: z.string().trim().min(1).max(100),
@@ -124,7 +124,7 @@ router.get("/token/:token", async (request, response) => {
 
 router.get("/", requireTeamUser, async (request, response) => {
   const statusValue = request.query.status;
-  const allowedStatuses = ["new", "contacted", "quoted", "start", "booked", "closed"];
+  const allowedStatuses = ["new", "contacted", "quoted", "start", "booked", "completed", "closed"];
   if (statusValue && !allowedStatuses.includes(String(statusValue))) {
     return response.status(400).json({ error: { code: "INVALID_STATUS", message: "Unknown request status." } });
   }
@@ -160,6 +160,9 @@ router.patch("/:id/status", requireTeamUser, async (request, response) => {
   const planRequest = await PlanRequest.findById(request.params.id);
   if (!planRequest) {
     return response.status(404).json({ error: { code: "REQUEST_NOT_FOUND", message: "Plan request not found." } });
+  }
+  if (["closed", "completed"].includes(planRequest.status)) {
+    return response.status(409).json({ error: { code: "PLAN_TERMINAL", message: "Closed or completed plans cannot be changed. Contact the IT department if this plan needs to be reopened." } });
   }
   if (request.admin.role === "staff" && !(planRequest.status === "quoted" && parsed.data.status === "start")) {
     return response.status(403).json({ error: { code: "STATUS_CHANGE_FORBIDDEN", message: "Staff can only start a plan after it has been quoted." } });
