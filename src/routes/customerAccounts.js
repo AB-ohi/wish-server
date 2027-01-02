@@ -53,7 +53,7 @@ router.get("/me", requireCustomerUser, async (request, response) => {
 
 router.get("/me/plans", requireCustomerUser, async (request, response) => {
   const plans = await PlanRequest.find({ accountId: request.customer.id })
-    .select("planToken status eventLocation weddingDate guests budget items estimatedTotal createdAt updatedAt")
+    .select("planToken status eventLocation weddingDate guests budget items estimatedTotal progressUpdates createdAt updatedAt")
     .sort({ createdAt: -1 })
     .lean();
   return response.json({ plans });

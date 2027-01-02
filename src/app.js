@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { allowedOrigins, trustProxy } from "./config/env.js";
 import authRoutes from "./routes/auth.js";
 import planRequestRoutes from "./routes/planRequests.js";
+import planVerificationRoutes from "./routes/planVerification.js";
 import customerAccountRoutes from "./routes/customerAccounts.js";
 import adminUserRoutes from "./routes/adminUsers.js";
 import adminCustomerRoutes from "./routes/adminCustomers.js";
@@ -43,6 +44,7 @@ export function createApp() {
   app.use("/api/admin/catalog", catalogRoutes);
   app.use("/api/catalog", publicCatalogRoutes);
   app.use("/api/plan-requests", planRequestRoutes);
+  app.use("/api/plan-verification", planVerificationRoutes);
   app.use("/api/customer-accounts", customerAccountRoutes);
 
   app.use((_request, response) => {

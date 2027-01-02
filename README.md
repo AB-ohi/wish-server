@@ -6,7 +6,7 @@ Express API for the Wish wedding planner. Requires Node.js 22+ and MongoDB.
 
 1. Copy `.env.example` to `.env`.
 2. Set `MONGODB_URI` to your local MongoDB or Atlas connection string.
-3. Replace `JWT_SECRET` with a private random value (at least 32 characters).
+3. Replace `JWT_ACCESS_SECRET` with a private random value (at least 32 characters).
 4. Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` to the first admin account credentials.
 5. Install and start:
 
@@ -43,3 +43,10 @@ CLOUDINARY_API_SECRET=your_api_secret
 ```
 
 The API accepts a validated JPG, PNG or WebP image, signs the upload on the server, and stores it in the `wish/catalog` Cloudinary folder. The secret is never sent to the browser. Catalog records keep the Cloudinary secure URL and public ID.
+## Plan email verification and bot protection
+
+Plan submission requires a one-time email code and a valid Cloudflare Turnstile token before the code is sent. Verification codes expire after 10 minutes, with resend and attempt limits.
+
+For local development, the checked-in `.env.example` and app `.env.example` use Cloudflare's official test keys. These always-pass keys are for local testing only. In production, create a Turnstile widget and set its real site key as `NEXT_PUBLIC_TURNSTILE_SITE_KEY` in the Wish app environment, and its secret as `TURNSTILE_SECRET_KEY` in this API's `.env`.
+
+For Gmail delivery, enable 2-Step Verification on a dedicated Wish Gmail account, create a Google App Password, then set `GMAIL_SMTP_USER` and `GMAIL_APP_PASSWORD` in this API's `.env`. Do not use the account's normal password or commit `.env`.

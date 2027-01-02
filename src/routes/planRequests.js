@@ -4,6 +4,7 @@ import mongoose from "mongoose";
 import { z } from "zod";
 import { env } from "../config/env.js";
 import { PlanRequest } from "../models/PlanRequest.js";
+import { PlanEmailVerification } from "../models/PlanEmailVerification.js";
 import { planRequestRateLimit } from "../middleware/rateLimits.js";
 import { requireTeamUser } from "../middleware/requireAdmin.js";
 
@@ -27,6 +28,7 @@ function todayInBusinessZone() {
 }
 
 const submitSchema = z.object({
+  emailVerificationId: z.string().regex(/^[a-f0-9]{48}$/),
   customer: z.object({
     name: z.string().trim().min(2).max(100),
     phone: z.string().trim().regex(/^[+0-9 ()-]{7,30}$/, "Enter a valid phone number."),
@@ -46,7 +48,12 @@ const submitSchema = z.object({
 });
 
 const statusSchema = z.object({
-  status: z.enum(["new", "contacted", "quoted", "booked", "closed"]),
+  status: z.enum(["new", "contacted", "quoted", "start", "booked", "closed"]),
+});
+const progressSchema = z.object({
+  itemId: z.string().trim().min(1).max(100),
+  percent: z.number().int().min(0).max(100),
+  note: z.string().trim().min(3).max(500),
 });
 
 function makePlanToken() {
@@ -65,11 +72,27 @@ router.post("/", planRequestRateLimit, async (request, response) => {
     });
   }
 
-  const estimatedTotal = parsed.data.items.reduce((sum, item) => sum + item.estimatedPrice, 0);
+  const verification = await PlanEmailVerification.findOneAndUpdate(
+    {
+      email: parsed.data.customer.email,
+      challengeId: parsed.data.emailVerificationId,
+      verifiedAt: { $ne: null },
+      consumedAt: null,
+      expiresAt: { $gt: new Date() },
+    },
+    { $set: { consumedAt: new Date() } },
+    { new: true },
+  );
+  if (!verification) {
+    return response.status(403).json({ error: { code: "EMAIL_NOT_VERIFIED", message: "Verify the plan email before submitting." } });
+  }
+
+  const { emailVerificationId, ...planData } = parsed.data;
+  const estimatedTotal = planData.items.reduce((sum, item) => sum + item.estimatedPrice, 0);
   let saved;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      saved = await PlanRequest.create({ ...parsed.data, estimatedTotal, planToken: makePlanToken() });
+      saved = await PlanRequest.create({ ...planData, estimatedTotal, planToken: makePlanToken(), customer: { ...planData.customer, emailVerified: true } });
       break;
     } catch (error) {
       if (error?.code !== 11000 || attempt === 2) throw error;
@@ -101,7 +124,7 @@ router.get("/token/:token", async (request, response) => {
 
 router.get("/", requireTeamUser, async (request, response) => {
   const statusValue = request.query.status;
-  const allowedStatuses = ["new", "contacted", "quoted", "booked", "closed"];
+  const allowedStatuses = ["new", "contacted", "quoted", "start", "booked", "closed"];
   if (statusValue && !allowedStatuses.includes(String(statusValue))) {
     return response.status(400).json({ error: { code: "INVALID_STATUS", message: "Unknown request status." } });
   }
@@ -134,11 +157,45 @@ router.patch("/:id/status", requireTeamUser, async (request, response) => {
   if (!parsed.success) {
     return response.status(400).json({ error: { code: "INVALID_STATUS", message: "Choose a valid request status." } });
   }
-  const planRequest = await PlanRequest.findByIdAndUpdate(request.params.id, { status: parsed.data.status }, { new: true, runValidators: true }).lean();
+  const planRequest = await PlanRequest.findById(request.params.id);
   if (!planRequest) {
     return response.status(404).json({ error: { code: "REQUEST_NOT_FOUND", message: "Plan request not found." } });
   }
-  return response.json({ request: planRequest });
+  if (request.admin.role === "staff" && !(planRequest.status === "quoted" && parsed.data.status === "start")) {
+    return response.status(403).json({ error: { code: "STATUS_CHANGE_FORBIDDEN", message: "Staff can only start a plan after it has been quoted." } });
+  }
+  planRequest.status = parsed.data.status;
+  await planRequest.save();
+  return response.json({ request: planRequest.toObject() });
+});
+
+router.post("/:id/progress", requireTeamUser, async (request, response) => {
+  if (!mongoose.isValidObjectId(request.params.id)) {
+    return response.status(404).json({ error: { code: "REQUEST_NOT_FOUND", message: "Plan request not found." } });
+  }
+  const parsed = progressSchema.safeParse(request.body);
+  if (!parsed.success) {
+    return response.status(400).json({ error: { code: "INVALID_PROGRESS", message: "Choose a plan service, progress from 0 to 100, and add a short update." } });
+  }
+  const planRequest = await PlanRequest.findById(request.params.id);
+  if (!planRequest) {
+    return response.status(404).json({ error: { code: "REQUEST_NOT_FOUND", message: "Plan request not found." } });
+  }
+  if (planRequest.status !== "start") {
+    return response.status(409).json({ error: { code: "PLAN_NOT_READY", message: "Work progress can only be updated after the plan is started." } });
+  }
+  const item = planRequest.items.find((entry) => entry.itemId === parsed.data.itemId);
+  if (!item) {
+    return response.status(400).json({ error: { code: "PLAN_ITEM_NOT_FOUND", message: "Choose a service from this plan." } });
+  }
+  planRequest.progressUpdates.push({
+    ...parsed.data,
+    itemName: item.name,
+    updatedBy: { id: request.admin.id, email: request.admin.email, role: request.admin.role },
+    updatedAt: new Date(),
+  });
+  await planRequest.save();
+  return response.json({ request: planRequest.toObject() });
 });
 
 export default router;
